@@ -1,0 +1,63 @@
+name: E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    name: Containerised e2e + Redis outage recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run containerised e2e suite (delivery, retry, SSRF, idempotency)
+        run: |
+          docker compose -f e2e/docker-compose.e2e.yml up --build \
+            --abort-on-container-exit --exit-code-from e2e-tests
+
+      - name: Collect compose logs on failure
+        if: failure()
+        run: docker compose -f e2e/docker-compose.e2e.yml logs --no-color > e2e-logs.txt || true
+
+      - name: Upload compose logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: e2e-logs.txt
+          if-no-files-found: ignore
+
+      - name: Tear down containerised stack
+        if: always()
+        run: docker compose -f e2e/docker-compose.e2e.yml down -v --remove-orphans
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Redis outage recovery test (host-side, stops/starts Redis via Docker CLI)
+        run: sh e2e/run-redis-failure.sh
+        env:
+          COMPOSE_FILE: e2e/docker-compose.e2e.yml
+          API_URL: http://localhost:3000
+          RECEIVER_URL: http://localhost:4000
+
+      - name: Collect logs on failure (Redis outage)
+        if: failure()
+        run: docker compose -f e2e/docker-compose.e2e.yml logs --no-color > e2e-redis-logs.txt || true
+
+      - name: Upload Redis outage logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-redis-logs
+          path: e2e-redis-logs.txt
+          if-no-files-found: ignore
+
+      - name: Tear down Redis outage stack
+        if: always()
+        run: docker compose -f e2e/docker-compose.e2e.yml down -v --remove-orphans

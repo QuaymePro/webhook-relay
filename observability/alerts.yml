@@ -1,0 +1,83 @@
+groups:
+  - name: webhook-relay
+    rules:
+      # The single most important alert: if the oldest pending outbox row is
+      # older than 30s, the dispatcher is behind or dead. Delivery is stalling.
+      - alert: WebhookOutboxAgeHigh
+        expr: webhook_outbox_age_seconds > 30
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Outbox backlog is aging ({{ $value }}s)"
+          description: >-
+            Oldest pending outbox row has waited more than 30 seconds.
+            The dispatcher is falling behind or not running; check
+            webhook-dispatcher logs and Postgres/Redis health.
+
+      - alert: WebhookQueueDepthHigh
+        expr: webhook_queue_depth > 10000
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis delivery stream is deep ({{ $value }})"
+          description: >-
+            Workers are not draining the Redis stream as fast as the dispatcher
+            enqueues. Scale workers (WORKER_POOL_SIZE / replicas) or check for a
+            slow customer endpoint.
+
+      - alert: WebhookWorkerPoolSaturated
+        # 29/32 = ~90% of the default WORKER_POOL_SIZE (32). Adjust the
+        # threshold if you change WORKER_POOL_SIZE. `min` across replicas
+        # means every scraped worker replica is saturated, not just one.
+        expr: min(webhook_worker_pool_in_use) >= 29
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Worker pool saturated for 5m"
+          description: >-
+            Every worker goroutine on every replica has been busy for 5
+            minutes. Likely slow customer endpoints; inspect
+            webhook_delivery_duration_seconds and WebhookDeliveryLatencyHigh.
+
+      - alert: WebhookDeliveryLatencyHigh
+        expr: >-
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(webhook_delivery_duration_seconds_bucket[5m]))
+          ) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 delivery attempt latency above 5s"
+          description: >-
+            Delivery HTTP attempts are consistently slow (or timing out at the
+            10s DELIVERY_HTTP_TIMEOUT). Check slow customer endpoints and
+            worker pool saturation.
+
+      - alert: WebhookDeliveryErrorRateHigh
+        expr: >-
+          sum(rate(webhook_deliveries_attempted_total{outcome=~"server_error|network_error"}[5m]))
+          / clamp_min(sum(rate(webhook_deliveries_attempted_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5% of delivery attempts are failing"
+          description: >-
+            Upstream (server_error / network_error) delivery failure ratio is
+            elevated. Check customer endpoint health and retry metrics.
+
+      - alert: WebhookApiErrorRateHigh
+        expr: >-
+          sum(rate(webhook_api_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(webhook_api_http_requests_total[5m])), 0.001) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Management API 5xx rate above 1%"
+          description: "Check webhook-api logs and /v1/ready (Postgres/Redis)."

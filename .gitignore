@@ -1,0 +1,17 @@
+node_modules/
+api/node_modules/
+api/dist/
+api/coverage/
+worker/bin/
+e2e/node_modules/
+coverage/
+*.log
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+__pycache__/

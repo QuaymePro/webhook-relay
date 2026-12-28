@@ -1,0 +1,143 @@
+name: webhook-relay-e2e
+
+# End-to-end stack. Ports 3000 (API) and 4000 (receiver) are published so the
+# host-run redis-outage test can drive the same stack.
+#
+# Run the containerised suite:
+#   docker compose -f e2e/docker-compose.e2e.yml up --build \
+#     --abort-on-container-exit --exit-code-from e2e-tests
+#   docker compose -f e2e/docker-compose.e2e.yml down -v --remove-orphans
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: relay
+      POSTGRES_DB: relay
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay -d relay"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build:
+      context: ../api
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://relay:relay@postgres:5432/relay
+      REDIS_URL: redis://redis:6379
+      PORT: 3000
+      HOST: 0.0.0.0
+      NODE_ENV: test
+      LOG_LEVEL: ${LOG_LEVEL:-warn}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-e2e_admin_token}
+      SECRETS_KEY: ${SECRETS_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+      # Required so endpoints pointing at the receiver on the Docker network are
+      # accepted (private 172.x addresses). Metadata/link-local stay blocked.
+      ALLOW_PRIVATE_ENDPOINTS: "true"
+    ports: ["3000:3000"]
+    command: ["sh", "-c", "node dist/db/migrate.js && node dist/server.js"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  dispatcher:
+    build:
+      context: ../worker
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://relay:relay@postgres:5432/relay
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: ${LOG_LEVEL:-warn}
+      SECRETS_KEY: ${SECRETS_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+      DISPATCHER_BATCH_SIZE: 100
+      DISPATCHER_POLL_INTERVAL: 100ms
+      DELIVERY_LEASE_DURATION: 20s
+      METRICS_ADDR: ":9091"
+    command: ["/app/dispatcher"]
+
+  worker:
+    build:
+      context: ../worker
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://relay:relay@postgres:5432/relay
+      REDIS_URL: redis://redis:6379
+      LOG_LEVEL: ${LOG_LEVEL:-warn}
+      SECRETS_KEY: ${SECRETS_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+      ALLOW_PRIVATE_ENDPOINTS: "true"
+      WORKER_POOL_SIZE: 8
+      DELIVERY_TIMEOUT: 8s
+      DELIVERY_HTTP_TIMEOUT: 5s
+      DELIVERY_LEASE_DURATION: 20s
+      DELIVERY_MAX_ATTEMPTS: 7
+      # e2e-only fast backoff: delays AFTER failed attempts 1..6.
+      # Full dead-letter sequence ~10.5s (default in prod: 1m,5m,30m,2h,6h,24h).
+      RETRY_SCHEDULE: "500ms,1s,1s,2s,2s,4s"
+      METRICS_ADDR: ":9092"
+    command: ["/app/worker"]
+
+  receiver:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./receiver:/app:ro
+    environment:
+      PORT: 4000
+    ports: ["4000:4000"]
+    command: ["node", "/app/server.mjs"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/__health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+  e2e-tests:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./tests:/app/tests:ro
+    depends_on:
+      api: { condition: service_healthy }
+      receiver: { condition: service_healthy }
+      dispatcher: { condition: service_started }
+      worker: { condition: service_started }
+    environment:
+      API_URL: http://api:3000
+      RECEIVER_URL: http://receiver:4000
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-e2e_admin_token}
+    command: ["sh", "-c", "node --test --test-concurrency=1 tests/*.test.mjs"]

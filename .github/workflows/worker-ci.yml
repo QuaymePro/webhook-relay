@@ -1,0 +1,40 @@
+name: Worker CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'worker/**'
+      - '.github/workflows/worker-ci.yml'
+  pull_request:
+    paths:
+      - 'worker/**'
+      - '.github/workflows/worker-ci.yml'
+
+jobs:
+  test:
+    name: Vet, test, build (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: worker/go.mod
+          cache-dependency-path: worker/go.sum
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race detector)
+        # Dispatcher and worker pool tests exercise internal goroutines/leases.
+        run: go test -race ./... -count=1
+
+      - name: Build
+        run: go build ./...

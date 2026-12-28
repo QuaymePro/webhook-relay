@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="820" viewBox="0 0 1280 820" role="img" aria-label="Webhook Relay architecture diagram">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font: 700 24px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #475569; }
+      .h { font: 700 15px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .b { font: 400 12px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #334155; }
+      .lbl { font: 600 11px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #334155; paint-order: stroke; stroke: #f8fafc; stroke-width: 4px; stroke-linejoin: round; }
+      .lbl2 { font: 400 11px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #64748b; paint-order: stroke; stroke: #f8fafc; stroke-width: 4px; stroke-linejoin: round; }
+      .foot { font: 400 11px 'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; fill: #64748b; }
+      .box { stroke-width: 1.5; }
+      .flow { stroke: #475569; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #64748b; stroke-width: 1.8; stroke-dasharray: 6 5; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1280" height="820" fill="#f8fafc"/>
+
+  <text x="40" y="42" class="title">Webhook Relay — Architecture</text>
+  <text x="40" y="64" class="subtitle">Postgres is the source of truth. Redis Streams is a disposable work queue. Delivery is at-least-once, signed, and SSRF-safe.</text>
+
+  <!-- Row 1: management plane -->
+  <rect class="box" x="40" y="130" width="200" height="120" rx="12" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="56" y="158" class="h">Producers (tenants)</text>
+  <text x="56" y="184" class="b">Backend services / SDKs</text>
+  <text x="56" y="204" class="b">k6 load generator</text>
+  <text x="56" y="224" class="b">Admin: X-Admin-Token</text>
+
+  <rect class="box" x="300" y="100" width="320" height="180" rx="12" fill="#eef2ff" stroke="#6366f1"/>
+  <text x="316" y="128" class="h">API — Node.js / Fastify</text>
+  <text x="316" y="154" class="b">Authentication: bearer API keys (SHA-256) + scopes</text>
+  <text x="316" y="174" class="b">Endpoints CRUD + SSRF validation on write</text>
+  <text x="316" y="194" class="b">POST /v1/events: idempotent ingest (Idempotency-Key)</text>
+  <text x="316" y="214" class="b">Fan-out to matching endpoints in the same transaction</text>
+  <text x="316" y="234" class="b">Deliveries list / audit detail / replay (DLQ)</text>
+  <text x="316" y="254" class="b">GET /v1/health · /v1/ready · /metrics</text>
+  <text x="316" y="272" class="b" fill="#6366f1">Zod validation · structured Pino logs</text>
+
+  <rect class="box" x="860" y="95" width="360" height="190" rx="12" fill="#ecfdf5" stroke="#10b981"/>
+  <text x="876" y="123" class="h">PostgreSQL 16 — source of truth</text>
+  <text x="876" y="149" class="b">events · outbox · deliveries · delivery_attempts</text>
+  <text x="876" y="169" class="b">endpoints · tenants · api_keys</text>
+  <text x="876" y="193" class="b">UNIQUE (tenant_id, idempotency_key)</text>
+  <text x="876" y="213" class="b">UNIQUE (event_id, endpoint_id) — idempotent fan-out</text>
+  <text x="876" y="233" class="b">leases: deliveries.status = in_flight + next_attempt_at</text>
+  <text x="876" y="253" class="b">delivery_attempts: full request/response audit trail</text>
+  <text x="876" y="273" class="b" fill="#059669">Signing secrets stored AES-256-GCM encrypted</text>
+
+  <line class="flow" x1="240" y1="190" x2="292" y2="190"/>
+  <text x="266" y="176" class="lbl" text-anchor="middle">ingest</text>
+
+  <line class="flow" x1="620" y1="190" x2="852" y2="190"/>
+  <text x="736" y="176" class="lbl" text-anchor="middle">1 transaction: event + outbox + deliveries</text>
+  <text x="736" y="210" class="lbl2" text-anchor="middle">201 / 200 duplicate</text>
+
+  <!-- Row 2: delivery plane -->
+  <path class="flow" d="M 930 285 L 930 340 L 165 340 L 165 392"/>
+  <text x="560" y="328" class="lbl" text-anchor="middle">LISTEN/NOTIFY + 250ms poll · claim due rows with FOR UPDATE SKIP LOCKED · lease 60s</text>
+
+  <rect class="box" x="40" y="400" width="250" height="140" rx="12" fill="#fffbeb" stroke="#d97706"/>
+  <text x="56" y="428" class="h">Dispatcher — Go</text>
+  <text x="56" y="454" class="b">Claims outbox + due deliveries</text>
+  <text x="56" y="474" class="b">Leases in Postgres, then XADD to Redis</text>
+  <text x="56" y="494" class="b">Releases leases if Redis is down</text>
+  <text x="56" y="514" class="b">Expired leases → re-delivery</text>
+  <text x="56" y="534" class="b">:9091 /metrics</text>
+
+  <path class="flow" d="M 290 470 L 352 470"/>
+  <text x="321" y="456" class="lbl" text-anchor="middle">XADD</text>
+  <text x="321" y="492" class="lbl2" text-anchor="middle">MAXLEN ~100k</text>
+
+  <rect class="box" x="360" y="395" width="240" height="150" rx="12" fill="#fef2f2" stroke="#dc2626"/>
+  <text x="376" y="423" class="h">Redis 7 — ephemeral queue</text>
+  <text x="376" y="449" class="b">Stream: webhook:deliveries</text>
+  <text x="376" y="469" class="b">Consumer group: webhook-workers</text>
+  <text x="376" y="489" class="b">Rebuilt from Postgres on failure</text>
+  <text x="376" y="509" class="b">FLUSHALL is safe — no durability</text>
+  <text x="376" y="529" class="b" fill="#b91c1c">Losing Redis delays, never drops</text>
+
+  <path class="flow" d="M 600 470 L 662 470"/>
+  <text x="631" y="456" class="lbl" text-anchor="middle">XREADGROUP</text>
+  <text x="631" y="492" class="lbl2" text-anchor="middle">consumer group</text>
+
+  <rect class="box" x="670" y="380" width="270" height="180" rx="12" fill="#f0fdf4" stroke="#16a34a"/>
+  <text x="686" y="406" class="h">Workers — Go (N replicas)</text>
+  <text x="686" y="432" class="b">Bounded pool: 32 goroutines / replica</text>
+  <text x="686" y="451" class="b">Re-validate URL + dial-hook SSRF guard</text>
+  <text x="686" y="470" class="b">Sign: v1=HMAC-SHA256(ts + "." + raw body)</text>
+  <text x="686" y="489" class="b">Per-attempt timeout 10s · delivery 15s</text>
+  <text x="686" y="508" class="b">2xx ✓ · 408/429/5xx/network → retry ±20%</text>
+  <text x="686" y="527" class="b">4xx / SSRF / decrypt → dead · 7th fail → dead</text>
+  <text x="686" y="546" class="b">:9092 /metrics · slog with delivery_id</text>
+
+  <path class="flow" d="M 940 470 L 1002 470"/>
+  <text x="971" y="456" class="lbl" text-anchor="middle">POST</text>
+  <text x="971" y="492" class="lbl2" text-anchor="middle">signed JSON</text>
+
+  <rect class="box" x="1010" y="400" width="230" height="140" rx="12" fill="#eff6ff" stroke="#2563eb"/>
+  <text x="1026" y="428" class="h">Customer endpoints</text>
+  <text x="1026" y="454" class="b">Verify X-Webhook-Signature</text>
+  <text x="1026" y="474" class="b">Dedupe on X-Webhook-Id (stable)</text>
+  <text x="1026" y="494" class="b">Reject stale X-Webhook-Timestamp</text>
+  <text x="1026" y="514" class="b">2xx = success; else retry/DLQ</text>
+
+  <path class="flow" d="M 870 380 C 870 322 985 320 990 292"/>
+  <text x="1000" y="330" class="lbl" text-anchor="start">record attempt + outcome</text>
+  <text x="1000" y="345" class="lbl2" text-anchor="start">succeeded / failed→schedule / dead</text>
+
+  <!-- Bottom: guarantees + observability -->
+  <rect class="box" x="40" y="630" width="250" height="120" rx="12" fill="#f8fafc" stroke="#94a3b8"/>
+  <text x="56" y="658" class="h">Core guarantees</text>
+  <text x="56" y="684" class="b">At-least-once · stable X-Webhook-Id</text>
+  <text x="56" y="704" class="b">HMAC v1 signing + dual-sign rotation</text>
+  <text x="56" y="724" class="b">SSRF: write + delivery + dial + redirect</text>
+
+  <rect class="box" x="340" y="630" width="560" height="120" rx="12" fill="#fff7ed" stroke="#ea580c"/>
+  <text x="356" y="658" class="h">Prometheus :9090 — observability</text>
+  <text x="356" y="684" class="b">Scrapes api:3000/metrics · dispatcher:9091 · workers:9092 (DNS SD)</text>
+  <text x="356" y="704" class="b">Alerts: outbox age &gt; 30s (critical) · queue depth · pool saturation · error rates</text>
+  <text x="356" y="724" class="b">Key signal: webhook_outbox_age_seconds — if it climbs, the dispatcher is behind</text>
+
+  <text x="40" y="778" class="foot">Design docs: docs/adr/001–005 · docs/failure-modes.md · docs/scaling-and-cost.md · docs/security.md · loadtest/RESULTS.md</text>
+  <text x="40" y="796" class="foot">Durable state lives only in Postgres; Redis and workers are stateless / disposable. See docs/architecture.md for request flows and the delivery state machine.</text>
+</svg>
